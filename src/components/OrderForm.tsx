@@ -1,9 +1,16 @@
 import { useMemo, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { useI18n } from "@/lib/i18n";
 import { useDeliveryPrices } from "@/lib/data";
 import { WILAYAS } from "@/lib/algeria";
 import { formatPrice } from "@/lib/currency";
 import { sendOrderEmail } from "@/lib/email-service";
+import { meta } from "@/lib/meta";
+import {
+  generateOrderReference,
+  saveCompletedOrder,
+  type CompletedOrder,
+} from "@/lib/order-success";
 import { cn } from "@/lib/utils";
 
 type OfferProp = {
@@ -24,8 +31,10 @@ function getEffectivePrice(offer: OfferProp) {
 
 export function OrderForm({ offer }: { offer: OfferProp }) {
   const { t, lang } = useI18n();
+  const navigate = useNavigate();
   const { data: deliveryPricing = {} } = useDeliveryPrices();
   const wilayas = WILAYAS;
+  const checkoutStartedRef = useRef(false);
 
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
@@ -56,6 +65,18 @@ export function OrderForm({ offer }: { offer: OfferProp }) {
 
   const selectedWilaya = wilayas.find((w) => w.code === wilayaCode);
 
+  // Fire Meta InitiateCheckout once, when the customer starts filling the form.
+  function handleFirstInteraction() {
+    if (checkoutStartedRef.current) return;
+    checkoutStartedRef.current = true;
+    meta.initiateCheckout({
+      id: offer.id,
+      name: lang === "ar" ? offer.name.ar : offer.name.en,
+      quantity,
+      value: total,
+    });
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const effectiveCommune = useManualCommune ? manualCommune.trim() : commune;
@@ -85,14 +106,35 @@ export function OrderForm({ offer }: { offer: OfferProp }) {
 
     const res = await sendOrderEmail(order);
     setSubmitting(false);
-    setResult({ ok: res.success, msg: res.success ? t("order.success") : res.message });
+
     if (res.success) {
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 100);
-      setFullName("");
-      setPhone("");
-      setManualCommune("");
-      setUseManualCommune(false);
+      // Email confirmed as sent: generate a reference, fire Purchase exactly
+      // once (deduped by reference), stash the summary, then show success page.
+      const reference = generateOrderReference();
+      const completed: CompletedOrder = {
+        reference,
+        offerId: offer.id,
+        offerName: order.offerName,
+        quantity,
+        unitPrice,
+        deliveryPrice: deliveryPrice ?? 0,
+        total,
+      };
+      meta.purchase({
+        reference,
+        offerId: offer.id,
+        offerName: order.offerName,
+        quantity,
+        value: total,
+      });
+      saveCompletedOrder(completed);
+      navigate({ to: "/order-success" });
+      return;
     }
+
+    // Failure: keep the existing inline error behavior — no Purchase, stay put.
+    setResult({ ok: false, msg: res.message });
+    setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 100);
   }
 
   const inputClass =
@@ -103,7 +145,12 @@ export function OrderForm({ offer }: { offer: OfferProp }) {
 
   return (
     <div className="space-y-8">
-      <form id="order-form" onSubmit={handleSubmit} className="space-y-6">
+      <form
+        id="order-form"
+        onSubmit={handleSubmit}
+        onFocusCapture={handleFirstInteraction}
+        className="space-y-6"
+      >
         <div>
           <label className={labelClass} htmlFor="fullName">
             {t("order.fullName")}

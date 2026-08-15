@@ -7,11 +7,12 @@ import {
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { I18nProvider } from "@/lib/i18n";
+import { meta, PIXEL_ID } from "@/lib/meta";
 
 function NotFoundComponent() {
   return (
@@ -120,29 +121,15 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="ar" dir="rtl">
       <head>
         <HeadContent />
-        {/* Meta Pixel Code */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `!function(f,b,e,v,n,t,s)
-{if(f.fbq)return;n=f.fbq=function(){n.callMethod?
-n.callMethod.apply(n,arguments):n.queue.push(arguments)};
-if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
-n.queue=[];t=b.createElement(e);t.async=!0;
-t.src=v;s=b.getElementsByTagName(e)[0];
-s.parentNode.insertBefore(t,s)}(window, document,'script',
-'https://connect.facebook.net/en_US/fbevents.js');
-fbq('init', '886844317516110');
-fbq('track', 'PageView');`,
-          }}
-        />
+        {/* Meta Pixel — JS initialization lives in @/lib/meta (see RootComponent).
+            Only the no-JS fallback image remains here. */}
         <noscript
           dangerouslySetInnerHTML={{
             __html: `<img height="1" width="1" style="display:none"
-src="https://www.facebook.com/tr?id=886844317516110&ev=PageView&noscript=1"
+src="https://www.facebook.com/tr?id=${PIXEL_ID}&ev=PageView&noscript=1"
 />`,
           }}
         />
-        {/* End Meta Pixel Code */}
       </head>
       <body>
         {children}
@@ -154,6 +141,26 @@ src="https://www.facebook.com/tr?id=886844317516110&ev=PageView&noscript=1"
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const router = useRouter();
+  const lastPathRef = useRef<string | null>(null);
+
+  // Initialize the Meta Pixel once, fire the initial PageView, then fire a
+  // PageView on each client-side route change (deduped per pathname).
+  useEffect(() => {
+    meta.init();
+    lastPathRef.current = window.location.pathname;
+    meta.pageView();
+
+    const unsubscribe = router.subscribe("onResolved", ({ toLocation }) => {
+      const path = toLocation?.pathname;
+      if (path && path !== lastPathRef.current) {
+        lastPathRef.current = path;
+        meta.pageView();
+      }
+    });
+
+    return () => unsubscribe();
+  }, [router]);
 
   return (
     <QueryClientProvider client={queryClient}>
